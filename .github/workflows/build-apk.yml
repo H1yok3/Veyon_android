@@ -1,1 +1,68 @@
 
+name: Build Veyon Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'veyon-android-vnc-fallback-source.zip'
+      - '.github/workflows/build-apk.yml'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Extract source archive
+        run: |
+          test -f veyon-android-vnc-fallback-source.zip
+          unzip -q veyon-android-vnc-fallback-source.zip -d extracted
+          test -d extracted/veyon-android
+
+      - name: Compile and package APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd extracted/veyon-android
+          SDK="$ANDROID_HOME"
+          BT="$SDK/build-tools/35.0.0"
+          JAR="$SDK/platforms/android-35/android.jar"
+          mkdir -p build/classes build/dex
+          find src -name '*.java' -print0 | xargs -0 javac \
+            -source 8 -target 8 -encoding UTF-8 \
+            -bootclasspath "$JAR" -d build/classes
+          jar cf build/classes.jar -C build/classes .
+          "$BT/d8" --min-api 21 --lib "$JAR" --output build/dex build/classes.jar
+          cp build/dex/classes.dex build/classes.dex
+          "$BT/aapt" package -f -M AndroidManifest.xml -S res -I "$JAR" -F build/unsigned.apk
+          (cd build && "$BT/aapt" add unsigned.apk classes.dex >/dev/null)
+          "$BT/zipalign" -f 4 build/unsigned.apk build/aligned.apk
+          keytool -genkeypair -keystore build/debug.keystore \
+            -storepass android -keypass android -alias debug \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Veyon Android Debug" -noprompt
+          "$BT/apksigner" sign --ks build/debug.keystore \
+            --ks-pass pass:android --key-pass pass:android \
+            --out build/veyon-mobile.apk build/aligned.apk
+          "$BT/apksigner" verify build/veyon-mobile.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: veyon-mobile-apk
+          path: extracted/veyon-android/build/veyon-mobile.apk
+          if-no-files-found: error
